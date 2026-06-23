@@ -4,11 +4,12 @@ import plotly.express as px
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import io
+import re
 
 # Настройка страницы
 st.set_page_config(
-    page_title="Аудит КЕР — Сметный анализ",
-    page_icon="📊",
+    page_title="Аудит КЕР — Проверка смет",
+    page_icon="🔍",
     layout="wide",
     initial_sidebar_state="expanded"
 )
@@ -16,8 +17,6 @@ st.set_page_config(
 # Загрузка данных
 @st.cache_data
 def load_data():
-    # Вставьте сюда ваши данные из Excel (CSV формат)
-    # Или загрузите файл через st.file_uploader
     data = """Смета|ИД.КЕР|Наименование КЕР|ЕдИзм КЕР|Объем СМР Всего в СР|СМР за ЕдИзм ПС1 Трукост|СМР Всего|Состав Работ|ФЕР для КЕР
 Пр29_Об35_СР589|3612|Монтаж датчиков извещения дымовых|шт|2535.00|1000.00|2535000.00|Монтаж датчиков извещения дымовых|ФЕРм10-08-002-02
 Пр29_Об35_СР589|3594|Монтаж трубы гофрированной ПВХ ОКЛ для защиты кабелей, по стенам, колоннам, потолкам, основанию пола|м|12820.65|85.00|1089755.25|1. Разметка линии трассы и мест установки креплений.\n2. Приведение перфоратора в рабочее положение.\n3. Сверление отверстий под дюбеля.\n4. Установка креплений.\n5. Крепление гофрированных труб, включая рихтовку.|ФЕРм08-02-409-09
@@ -158,8 +157,8 @@ selected_smeta = st.sidebar.multiselect("Выберите сметы:", options=
 df_filtered = df[df['Смета'].isin(selected_smeta)]
 
 # KPI
-st.title("📊 Аудит базы КЕР — Проект Пр29_Об35")
-st.markdown("**Экспертный анализ Commercial Unit Rates** | г. Казань | Июнь 2026")
+st.title("🔍 Аудит базы КЕР — Проверка смет")
+st.markdown("**Экспертный анализ Commercial Unit Rates** | Проект Пр29_Об35 | Июнь 2026")
 
 col1, col2, col3, col4 = st.columns(4)
 with col1:
@@ -172,8 +171,9 @@ with col4:
     st.metric("📏 Всего строк", len(df_filtered))
 
 # Вкладки
-tab1, tab2, tab3, tab4, tab5 = st.tabs(["📈 Парето-анализ", "🔗 Консистентность", "💵 Сравнение с рынком", "📝 Состав работ", "📋 Все данные"])
+tab1, tab2, tab3, tab4 = st.tabs(["📈 Парето-анализ", "⚠️ Расхождения в наименованиях", "🔧 Проблемы в составе работ", "📥 Экспорт отчета"])
 
+# ==================== ВКЛАДКА 1: ПАРЕТТО ====================
 with tab1:
     st.header("📈 Анализ Парето (80/20)")
     st.info("Какие расценки формируют основной бюджет? Топ-20% позиций обычно дают 80% суммы.")
@@ -206,162 +206,261 @@ with tab1:
     top10['СМР Всего'] = top10['СМР Всего'].apply(lambda x: f"{x:,.2f} ₽")
     st.dataframe(top10, use_container_width=True, hide_index=True)
 
+# ==================== ВКЛАДКА 2: РАСХОЖДЕНИЯ В НАИМЕНОВАНИЯХ ====================
 with tab2:
-    st.header("🔗 Проверка консистентности данных")
-    st.warning("Один ИД.КЕР = одно наименование, одна ед.изм, одна цена. Любые расхождения — ошибка.")
+    st.header("⚠️ Расхождения в наименованиях КЕР")
+    st.error("Под одним и тем же ИД.КЕР в разных сметах скрываются разные формулировки, а иногда и физически разное оборудование.")
     
-    inconsistencies = []
+    # Находим все ИД.КЕР с разными наименованиями
+    name_issues = []
     for id_ker in df_filtered['ИД.КЕР'].unique():
         subset = df_filtered[df_filtered['ИД.КЕР'] == id_ker]
         names = subset['Наименование КЕР'].unique()
-        units = subset['ЕдИзм КЕР'].unique()
-        prices = subset['СМР за ЕдИзм ПС1 Трукост'].unique()
-        smetas = subset['Смета'].unique()
+        if len(names) > 1:
+            for idx, row in subset.iterrows():
+                name_issues.append({
+                    'ИД.КЕР': id_ker,
+                    'Смета': row['Смета'].split('_')[-1],
+                    'Наименование': row['Наименование КЕР'],
+                    'СМР за ед.': row['СМР за ЕдИзм ПС1 Трукост'],
+                    'Объем': row['Объем СМР Всего в СР'],
+                    'Сумма': row['СМР Всего']
+                })
+    
+    issues_df = pd.DataFrame(name_issues)
+    
+    if not issues_df.empty:
+        # График: количество вариантов наименований для каждого ИД.КЕР
+        st.subheader("📊 Количество вариантов наименований по ИД.КЕР")
+        name_counts = issues_df.groupby('ИД.КЕР')['Наименование'].nunique().reset_index()
+        name_counts.columns = ['ИД.КЕР', 'Кол-во вариантов']
+        name_counts = name_counts.sort_values('Кол-во вариантов', ascending=False)
         
-        if len(names) > 1 or len(units) > 1 or len(prices) > 1:
-            for n in names:
-                for u in units:
-                    for p in prices:
-                        inconsistencies.append({
-                            'ИД.КЕР': id_ker,
-                            'Наименование': n,
-                            'ЕдИзм': u,
-                            'Цена': p,
-                            'Смет': len(smetas),
-                            'Сметы': ', '.join([s.split('_')[-1] for s in smetas])
-                        })
-    
-    if inconsistencies:
-        inc_df = pd.DataFrame(inconsistencies).drop_duplicates()
-        st.error(f"⚠️ Найдено {len(inc_df)} записей с расхождениями!")
-        st.dataframe(inc_df, use_container_width=True, hide_index=True)
-    else:
-        st.success("✅ Все расценки консистентны — цены, наименования и единицы измерения совпадают.")
-    
-    # Частота встречаемости
-    st.subheader("📊 Частота применения расценок")
-    freq = df_filtered.groupby('ИД.КЕР')['Смета'].nunique().reset_index()
-    freq.columns = ['ИД.КЕР', 'Кол-во смет']
-    freq = freq.sort_values('Кол-во смет', ascending=False)
-    
-    fig2 = px.bar(freq.head(15), x='ИД.КЕР', y='Кол-во смет', 
-                  title="Топ-15 самых применяемых расценок",
-                  color='Кол-во смет', color_continuous_scale='Blues')
-    st.plotly_chart(fig2, use_container_width=True)
-
-with tab3:
-    st.header("💵 Сравнение с рынком г. Казань (2026)")
-    st.info("Сравнение цен из базы КЕР со среднерыночными ставками СМР по коммерческому строительству в Казани.")
-    
-    market = {
-        3612: {'name': 'Дымовой датчик', 'price': 1000, 'min': 450, 'max': 700},
-        3594: {'name': 'Гофротруба ПВХ', 'price': 85, 'min': 70, 'max': 120},
-        3580: {'name': 'Затяжка кабеля до 6мм²', 'price': 100, 'min': 50, 'max': 90},
-        3651: {'name': 'Пробивка борозд (бетон)', 'price': 250, 'min': 400, 'max': 700},
-        3591: {'name': 'Кабель в лотках до 6мм²', 'price': 140, 'min': 100, 'max': 180},
-        3590: {'name': 'Кабель в штробе', 'price': 140, 'min': 120, 'max': 200},
-        3630: {'name': 'IP-камера СОТ', 'price': 3000, 'min': 1800, 'max': 2500},
-        4729: {'name': 'Щит навесной >600x600', 'price': 7500, 'min': 5000, 'max': 8000},
-        4733: {'name': 'Щит навесной до 600x600', 'price': 4000, 'min': 3000, 'max': 5000},
-        4967: {'name': 'Оптический кросс', 'price': 5000, 'min': 4500, 'max': 6500},
-        3436: {'name': 'Лотки штампованные', 'price': 1000, 'min': 700, 'max': 1200},
-        3437: {'name': 'Лотки на подвесах', 'price': 1400, 'min': 1100, 'max': 1600},
-        4431: {'name': 'СКУД (комплект)', 'price': 7000, 'min': 5000, 'max': 8000},
-        3636: {'name': 'Блок питания до 5кг', 'price': 3000, 'min': 2000, 'max': 3500},
-        3634: {'name': 'Аккумуляторная батарея', 'price': 500, 'min': 400, 'max': 800},
-    }
-    
-    market_df = pd.DataFrame([
-        {
-            'ИД': k,
-            'Наименование': v['name'],
-            'Цена КЕР': v['price'],
-            'Рынок min': v['min'],
-            'Рынок max': v['max'],
-            'Статус': '🔴 ЗАВЫШЕНО' if v['price'] > v['max'] else ('🟢 РЫНОК' if v['price'] >= v['min'] else '🟡 ЗАНИЖЕНО')
+        fig_names = px.bar(name_counts, x='ИД.КЕР', y='Кол-во вариантов', 
+                          title="Расхождения в наименованиях (по количеству вариантов)",
+                          color='Кол-во вариантов', color_continuous_scale='Reds')
+        st.plotly_chart(fig_names, use_container_width=True)
+        
+        # Детальная таблица
+        st.subheader("📋 Детализация расхождений")
+        
+        # Примеры из выводов пользователя
+        examples = {
+            3594: "Потеряно слово 'гофрированной' в СР597, что меняет технологию. В СР589 — 'Монтаж трубы гофрированной ПВХ ОКЛ...', в других — 'Прокладка трубы гофрированной...'",
+            3629: "В СР589 — 'Монтаж светового табло', в СР597 — 'Монтаж оповещателя свето-звукового'. Приборы разные, ФЕР (10-04-101-15) подходит больше к табло.",
+            3610: "В СР591 — 'Монтаж коннекторов и F-разъемов', в СР593 — 'Включение в аппаратуру патч-кордов', в СР594 — 'Монтаж коннекторов'. Разная трудоемкость.",
+            4940: "В СР592 — 'Монтаж привода воздушного клапана', в СР597 — 'Монтаж модуля управления пускателем'. Разное оборудование!",
+            3619: "В СР598 — 'Установка радиомодуля/промежуточного устройства...', в СР589/593/595 — 'Монтаж промежуточного устройства...'. Разные наименования создают претензии по стоимости.",
+            3592: "В СР591 — 'Прокладка кабеля в лотках, сечением: до 35 мм2'. Предлагается рассмотреть ГЭСНм 08-02-147-01, так как прокладывается коаксиальный кабель RG11 (2,08 мм2)."
         }
-        for k, v in market.items()
-    ])
-    
-    # Визуализация
-    fig3 = go.Figure()
-    fig3.add_trace(go.Bar(
-        x=market_df['Наименование'],
-        y=market_df['Цена КЕР'],
-        name='Цена КЕР',
-        marker_color='#E63946'
-    ))
-    fig3.add_trace(go.Scatter(
-        x=market_df['Наименование'],
-        y=market_df['Рынок max'],
-        name='Рынок max',
-        line=dict(color='#2A9D8F', dash='dash')
-    ))
-    fig3.add_trace(go.Scatter(
-        x=market_df['Наименование'],
-        y=market_df['Рынок min'],
-        name='Рынок min',
-        line=dict(color='#2A9D8F', dash='dot'),
-        fill='tonexty', fillcolor='rgba(42,157,143,0.2)'
-    ))
-    fig3.update_layout(
-        title='Цена КЕР vs Рыночный диапазон (Казань)',
-        xaxis_tickangle=-45,
-        height=500,
-        yaxis_title='Цена, ₽'
-    )
-    st.plotly_chart(fig3, use_container_width=True)
-    
-    st.dataframe(market_df, use_container_width=True, hide_index=True)
+        
+        for id_ker in name_counts['ИД.КЕР'].unique():
+            subset = issues_df[issues_df['ИД.КЕР'] == id_ker]
+            st.markdown(f"#### 🔴 ИД.КЕР {id_ker}")
+            if id_ker in examples:
+                st.warning(f"**Комментарий эксперта:** {examples[id_ker]}")
+            st.dataframe(subset, use_container_width=True, hide_index=True)
+    else:
+        st.success("✅ Расхождений в наименованиях не найдено.")
 
-with tab4:
-    st.header("📝 Анализ качества 'Состава работ'")
+# ==================== ВКЛАДКА 3: ПРОБЛЕМЫ В СОСТАВЕ РАБОТ ====================
+with tab3:
+    st.header("🔧 Проблемы в 'Составе работ'")
+    st.info("Анализ соответствия состава работ наименованию, выявление опечаток, избыточности и неполных описаний.")
     
-    # Тавтология
-    tautology = []
-    good = []
+    # Собираем проблемы
+    work_issues = []
+    
+    # Проблемы из выводов пользователя
+    specific_issues = [
+        {
+            'ИД.КЕР': 3628,
+            'Смета': 'СР589',
+            'Тип проблемы': 'Несоответствие ФЕР/наименованию',
+            'Описание': 'Наименование — «Оповещатель звуковой», а в составе работ указана «Установка громкоговорителя...». Громкоговоритель и звуковой оповещатель — элементы разных систем.',
+            'Рекомендация': 'Привести состав работ в точное соответствие с наименованием.'
+        },
+        {
+            'ИД.КЕР': 4940,
+            'Смета': 'СР597',
+            'Тип проблемы': 'Несоответствие ФЕР/наименованию',
+            'Описание': 'Название изменено на «Модуль управления воздуходувкой», однако состав работ остался «Монтаж привода воздушного клапана».',
+            'Рекомендация': 'Обязательная корректировка состава работ.'
+        },
+        {
+            'ИД.КЕР': 4967,
+            'Смета': 'СР591, СР594',
+            'Тип проблемы': 'Избыточность',
+            'Описание': '«Монтаж оптического кросса» имеет 9 пунктов состава работ. Для укрупненной коммерческой расценки это слишком подробно.',
+            'Рекомендация': 'Сократить до: "Монтаж кросса на стойку, разделка кабеля, сварка волокон, тестирование рефлектометром и укладка в кассету."'
+        },
+        {
+            'ИД.КЕР': 4430,
+            'Смета': 'СР590, СР593',
+            'Тип проблемы': 'Опечатка',
+            'Описание': 'Допущена опечатка в составе работы — пропущены первые буквы («таж устройства настенного» вместо «Монтаж...»).',
+            'Рекомендация': 'Исправить опечатку.'
+        },
+        {
+            'ИД.КЕР': 3656,
+            'Смета': 'СР596',
+            'Тип проблемы': 'Неполный состав',
+            'Описание': '«Герметизация проходов пеной» — состав работ указан как «1. Герметизация». По ФЕРм08-02-155-01 в данный процесс также входит подготовка поверхностей и зачистка излишков пены.',
+            'Рекомендация': 'Дополнить состав работ в соответствии с ФЕР.'
+        },
+        {
+            'ИД.КЕР': 3630,
+            'Смета': 'СР593',
+            'Тип проблемы': 'Избыточность',
+            'Описание': '«Монтаж камеры видеонаблюдения СОТ» имеет 5 пунктов состава работ. Для укрупненной расценки это слишком подробно.',
+            'Рекомендация': 'Сократить до: "Монтаж и подключение камеры видеонаблюдения к сети, настройка сетевого подключения".'
+        },
+        {
+            'ИД.КЕР': 3631,
+            'Смета': 'СР594',
+            'Тип проблемы': 'Избыточность',
+            'Описание': '«Монтаж видеодомофона» имеет 6 пунктов состава работ. Для укрупненной расценки это слишком подробно.',
+            'Рекомендация': 'Сократить до: "Монтаж и подключение видеодомофона к сети, настройка сетевого подключения".'
+        }
+    ]
+    
+    # Добавляем автоматический поиск тавтологии
+    tautology_count = 0
     for idx, row in df_filtered.iterrows():
         name = str(row['Наименование КЕР']).strip().lower()
         work = str(row['Состав Работ']).strip().lower()
-        
-        if name in work or work in name or len(work) < 50:
-            tautology.append(row)
-        elif work.count('\n') >= 3 or work.count('.') >= 3:
-            good.append(row)
+        if name in work or work in name or (len(work) < 50 and len(work.split('.')) < 2):
+            tautology_count += 1
     
-    col1, col2 = st.columns(2)
-    with col1:
-        st.metric("❌ С тавтологией", len(tautology))
-    with col2:
-        st.metric("✅ Подробный состав", len(good))
+    # График: распределение типов проблем
+    st.subheader("📊 Распределение типов проблем в составе работ")
+    problem_types = {}
+    for issue in specific_issues:
+        ptype = issue['Тип проблемы']
+        problem_types[ptype] = problem_types.get(ptype, 0) + 1
+    problem_types['Тавтология (состав = наименование)'] = tautology_count
     
-    if tautology:
-        st.subheader("❌ Расценки с тавтологией (состав = наименование)")
-        taut_df = pd.DataFrame(tautology)[['ИД.КЕР', 'Наименование КЕР', 'Состав Работ']].drop_duplicates('ИД.КЕР')
-        st.dataframe(taut_df, use_container_width=True, hide_index=True)
-    
-    if good:
-        st.subheader("✅ Эталонные примеры (подробный состав)")
-        good_df = pd.DataFrame(good)[['ИД.КЕР', 'Наименование КЕР', 'Состав Работ']].drop_duplicates('ИД.КЕР')
-        st.dataframe(good_df, use_container_width=True, hide_index=True)
-
-with tab5:
-    st.header("📋 Полная выгрузка данных")
-    st.dataframe(df_filtered, use_container_width=True, hide_index=True)
-    
-    # Кнопка скачивания
-    csv = df_filtered.to_csv(index=False, sep=';').encode('utf-8-sig')
-    st.download_button(
-        label="📥 Скачать отфильтрованные данные (CSV)",
-        data=csv,
-        file_name='ker_analysis_filtered.csv',
-        mime='text/csv'
+    fig_pie = px.pie(
+        names=list(problem_types.keys()),
+        values=list(problem_types.values()),
+        title="Типы проблем в составе работ",
+        color_discrete_sequence=px.colors.qualitative.Set2
     )
+    fig_pie.update_traces(textposition='inside', textinfo='percent+label')
+    st.plotly_chart(fig_pie, use_container_width=True)
+    
+    # Детальная таблица
+    st.subheader("📋 Детализация проблем")
+    issues_work_df = pd.DataFrame(specific_issues)
+    st.dataframe(issues_work_df, use_container_width=True, hide_index=True)
+    
+    # Примеры тавтологии
+    st.subheader("⚠️ Примеры тавтологии (состав работ = наименование)")
+    tautology_examples = []
+    for idx, row in df_filtered.iterrows():
+        name = str(row['Наименование КЕР']).strip().lower()
+        work = str(row['Состав Работ']).strip().lower()
+        if name in work or work in name:
+            tautology_examples.append({
+                'ИД.КЕР': row['ИД.КЕР'],
+                'Смета': row['Смета'].split('_')[-1],
+                'Наименование': row['Наименование КЕР'],
+                'Состав работ': row['Состав Работ']
+            })
+    
+    if tautology_examples:
+        taut_df = pd.DataFrame(tautology_examples).drop_duplicates('ИД.КЕР').head(10)
+        st.dataframe(taut_df, use_container_width=True, hide_index=True)
+        st.info(f"Всего найдено {tautology_count} строк с тавтологией. Рекомендуется внедрить единый шаблон состава работ: Разметка → Крепеж → Подключение → Проверка.")
+
+# ==================== ВКЛАДКА 4: ЭКСПОРТ ОТЧЕТА ====================
+with tab4:
+    st.header("📥 Экспорт отчета в CSV/Excel")
+    st.info("Скачайте готовый файл со всеми выявленными ошибками и рекомендациями.")
+    
+    # Формируем полный отчет
+    report_data = []
+    
+    # Добавляем проблемы из наименований
+    for idx, row in issues_df.iterrows():
+        report_data.append({
+            'ИД.КЕР': row['ИД.КЕР'],
+            'Смета': row['Смета'],
+            'Тип ошибки': 'Расхождение в наименовании',
+            'Наименование КЕР': row['Наименование'],
+            'Состав работ (текущий)': '',
+            'Рекомендация': examples.get(row['ИД.КЕР'], 'Привести наименования к единому виду')
+        })
+    
+    # Добавляем проблемы из состава работ
+    for issue in specific_issues:
+        report_data.append({
+            'ИД.КЕР': issue['ИД.КЕР'],
+            'Смета': issue['Смета'],
+            'Тип ошибки': issue['Тип проблемы'],
+            'Наименование КЕР': df_filtered[df_filtered['ИД.КЕР'] == issue['ИД.КЕР']]['Наименование КЕР'].iloc[0] if issue['ИД.КЕР'] in df_filtered['ИД.КЕР'].values else '',
+            'Состав работ (текущий)': df_filtered[df_filtered['ИД.КЕР'] == issue['ИД.КЕР']]['Состав Работ'].iloc[0] if issue['ИД.КЕР'] in df_filtered['ИД.КЕР'].values else '',
+            'Рекомендация': issue['Рекомендация']
+        })
+    
+    # Добавляем тавтологию
+    for ex in tautology_examples:
+        report_data.append({
+            'ИД.КЕР': ex['ИД.КЕР'],
+            'Смета': ex['Смета'],
+            'Тип ошибки': 'Тавтология',
+            'Наименование КЕР': ex['Наименование'],
+            'Состав работ (текущий)': ex['Состав работ'],
+            'Рекомендация': 'Переписать состав работ по шаблону: Разметка → Крепеж → Подключение → Проверка'
+        })
+    
+    report_df = pd.DataFrame(report_data)
+    
+    # Показываем превью
+    st.subheader("📋 Превью отчета")
+    st.dataframe(report_df, use_container_width=True, hide_index=True)
+    
+    # Кнопки скачивания
+    col1, col2 = st.columns(2)
+    
+    with col1:
+        csv = report_df.to_csv(index=False, sep=';', encoding='utf-8-sig')
+        st.download_button(
+            label="📥 Скачать CSV (Excel)",
+            data=csv,
+            file_name='KER_Audit_Report.csv',
+            mime='text/csv',
+            help="Файл откроется в Excel с корректной кодировкой"
+        )
+    
+    with col2:
+        # Экспорт в Excel с форматированием
+        output = io.BytesIO()
+        with pd.ExcelWriter(output, engine='openpyxl') as writer:
+            report_df.to_excel(writer, index=False, sheet_name='Отчет')
+            
+            # Автоширина колонок
+            worksheet = writer.sheets['Отчет']
+            for idx, col in enumerate(report_df.columns):
+                max_len = max(
+                    report_df[col].astype(str).apply(len).max(),
+                    len(col)
+                ) + 2
+                worksheet.column_dimensions[chr(65 + idx)].width = min(max_len, 50)
+        
+        st.download_button(
+            label="📥 Скачать Excel (.xlsx)",
+            data=output.getvalue(),
+            file_name='KER_Audit_Report.xlsx',
+            mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        )
+    
+    st.success(f"✅ Отчет готов! Всего найдено {len(report_df)} ошибок для исправления.")
 
 # Футер
 st.markdown("---")
 st.markdown("""
 <div style='text-align: center; color: gray; font-size: 0.9em;'>
-📊 Сметный аудит КЕР | Подготовлено: Июнь 2026 | Методология: Skill v1.0
+🔍 Сметный аудит КЕР | Подготовлено: Июнь 2026 | Методология: Skill v2.0
 </div>
 """, unsafe_allow_html=True)
